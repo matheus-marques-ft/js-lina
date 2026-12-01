@@ -37,8 +37,9 @@ export default {
   },
   data() {
     const vm = this
-    const hasDelete = () => {
-      return vm.$hasPerm('users.delete_user')
+    const hasDelete = (args) => {
+      // Contas de sistema (componentes) não podem ser excluídas
+      return vm.$hasPerm('users.delete_user') && !args?.row?.is_system_account
     }
     const hasRemove = () => {
       if (!vm.publicSettings['XPACK_LICENSE_IS_VALID']) {
@@ -146,12 +147,20 @@ export default {
           'password_strategy',
           'public_key',
           'mfa_force_enabled',
-          'is_service_account',
           'avatar_url'
         ],
         columnsShow: {
           min: ['name', 'username', 'actions'],
-          default: ['name', 'username', 'email', 'groups', 'is_valid', 'actions']
+          default: [
+            'name',
+            'username',
+            'email',
+            'groups',
+            'is_service_account',
+            'is_system_account',
+            'is_valid',
+            'actions'
+          ]
         },
         columnsMeta: {
           name: {
@@ -185,6 +194,12 @@ export default {
                 return row['mfa_level'].label
               }
             }
+          },
+          is_service_account: {
+            width: '140px'
+          },
+          is_system_account: {
+            width: '140px'
           },
           source: {
             width: '120px',
@@ -295,6 +310,7 @@ export default {
               canUpdate: ({ row }) => {
                 return (
                   this.$hasPerm('users.change_user') &&
+                  !row['is_system_account'] &&
                   !(!this.currentUserIsSuperAdmin && row['is_superuser'])
                 )
               },

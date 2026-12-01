@@ -5,6 +5,7 @@
       v-if="!loading"
       class="user-create-update"
       @get-object-done="afterGetUser"
+      @submit-success="onSubmitSuccess"
     />
   </div>
 </template>
@@ -18,10 +19,20 @@ import {
   PhoneInput,
   ResetMFAButton,
   ResourceSelect,
+  Switcher,
   UserPassword
 } from '@/components/Form/FormFields'
 import rules from '@/components/Form/DataForm/rules'
 import { MFALevel, MFASystemSetting } from '../const'
+import { showServiceAccessKeyDialog } from './serviceAccessKeyDialog'
+
+// Texto de ajuda exibido quando a conta e de servico
+const ServiceAccountTip = {
+  render() {
+    return <p class="service-account-tip">{this.$t('ServiceAccountHelpText')}</p>
+  }
+}
+
 export default {
   components: {
     GenericCreateUpdatePage
@@ -33,7 +44,10 @@ export default {
       initial: {
         need_update_password: true,
         system_roles: [],
-        org_roles: []
+        org_roles: [],
+        is_service_account: false,
+        expire_account: true,
+        expire_password: true
       },
       user: {
         can_public_key_auth: false
@@ -43,6 +57,8 @@ export default {
         [
           this.$t('Authentication'),
           [
+            'is_service_account',
+            'service_account_tip',
             'password_strategy',
             'update_password',
             'password',
@@ -52,7 +68,17 @@ export default {
             'source'
           ]
         ],
-        [this.$t('Secure'), ['system_roles', 'org_roles', 'is_active', 'date_expired']],
+        [
+          this.$t('Secure'),
+          [
+            'system_roles',
+            'org_roles',
+            'is_active',
+            'expire_account',
+            'expire_password',
+            'date_expired'
+          ]
+        ],
         [this.$t('Other'), ['phone', 'comment']]
       ],
       url: '/api/v1/users/users/',
@@ -66,19 +92,50 @@ export default {
             autocomplete: 'off'
           }
         },
+        // Tipo de conta: conta nominal ou conta de servico
+        is_service_account: {
+          type: 'radio-group',
+          label: this.$t('AccountType'),
+          options: [
+            { label: this.$t('NominalUser'), value: false },
+            { label: this.$t('ServiceAccount'), value: true }
+          ],
+          on: {
+            change: ([value], updateForm) => {
+              if (value) {
+                // Conta de servico nao expira por padrao
+                updateForm({ expire_account: false, expire_password: false })
+              } else if (!this.$context.get('id')) {
+                updateForm({ expire_account: true, expire_password: true })
+              }
+            }
+          }
+        },
+        // Pseudo-field: texto de ajuda da conta de servico, nunca enviado
+        service_account_tip: {
+          label: '',
+          component: ServiceAccountTip,
+          hidden: (formValue) => !formValue.is_service_account
+        },
         password_strategy: {
           hidden: (formValue) => {
-            return this.$context.get('id') || formValue.source !== 'local'
+            return (
+              this.$context.get('id') ||
+              formValue.source !== 'local' ||
+              formValue.is_service_account
+            )
           }
         },
         mfa_level: {
-          disabled: false
+          disabled: false,
+          // Conta de servico nao usa MFA
+          hidden: (formValue) => !!formValue.is_service_account
         },
         // Pseudo-field: a Reset MFA button, not a model value (never submitted)
         mfa_reset: {
           label: '',
           component: ResetMFAButton,
-          hidden: () => !this.$context.get('id'),
+          hidden: (formValue) => !this.$context.get('id') || !!formValue.is_service_account,
           el: {
             userId: '',
             disabled: true,
@@ -93,6 +150,9 @@ export default {
           label: this.$t('ChangePassword'),
           type: 'checkbox',
           hidden: (formValue) => {
+            if (formValue.is_service_account) {
+              return true
+            }
             if (formValue.update_password) {
               return true
             }
@@ -102,7 +162,7 @@ export default {
         password: {
           component: UserPassword,
           hidden: (formValue) => {
-            if (formValue.source !== 'local') {
+            if (formValue.source !== 'local' || formValue.is_service_account) {
               return true
             }
             if (formValue.password_strategy === 'custom' || formValue.update_password) {
@@ -125,7 +185,7 @@ export default {
           // boolean based on target.checked.
           type: 'checkbox',
           hidden: (formValue) => {
-            if (formValue.source !== 'local') {
+            if (formValue.source !== 'local' || formValue.is_service_account) {
               return true
             }
             if (formValue.password_strategy === 'custom') {
@@ -211,6 +271,21 @@ export default {
         is_active: {
           label: this.$t('IsActive'),
           el: {}
+        },
+        // Switches de expiracao, para conta nominal e de servico
+        expire_account: {
+          component: Switcher,
+          label: this.$t('AccountExpires'),
+          helpText: this.$t('AccountExpiresHelpText')
+        },
+        expire_password: {
+          component: Switcher,
+          label: this.$t('PasswordExpires'),
+          helpText: this.$t('PasswordExpiresHelpText')
+        },
+        // Sem expiracao da conta, a data de expiracao nao se aplica
+        date_expired: {
+          hidden: (formValue) => !formValue.expire_account
         }
       },
       submitMethod: () => {
@@ -243,8 +318,15 @@ export default {
           delete value.need_update_password
         }
         delete value.mfa_reset
+        delete value.service_account_tip
         if ([MFALevel.allUsers, MFALevel.onlyAdminUsers].indexOf(value.mfa_level) > -1) {
           delete value.mfa_level
+        }
+        if (value.is_service_account) {
+          // Conta de servico: sem MFA e sem senha
+          value.mfa_level = 0
+          delete value.password
+          delete value.need_update_password
         }
         return value
       }
@@ -301,6 +383,12 @@ export default {
         userId: String(user?.id || this.$context.get('id') || ''),
         disabled: !this.$hasPerm('users.change_user') || !mfaEnabled,
         tip: mfaEnabled ? '' : this.$t('ResetMFANotEnabled')
+      }
+    },
+    onSubmitSuccess(res) {
+      // Access key e secret sao exibidos uma unica vez
+      if (res?.service_access_key) {
+        showServiceAccessKeyDialog(this, res.service_access_key)
       }
     },
     disableMFAFieldIfNeed(user) {
